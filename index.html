@@ -903,6 +903,11 @@ select.field-input option{background:#03002A}
           <div class="config-chip-list" id="bank-chips"></div>
           <div class="add-input-row"><input class="field-input" id="bank-input" placeholder="Nome do banco..." onkeydown="if(event.key==='Enter')addBank()"><button class="add-btn" onclick="addBank()">+</button></div>
         </div></div>
+        <div class="section-title" style="margin-top:20px">Sua chave Pix</div>
+        <div style="font-size:12px;color:var(--text3);margin:-6px 0 8px">Opcional. Aparece automaticamente no texto de cobrança que você manda por WhatsApp/copia pra dividir gastos com alguém.</div>
+        <div class="config-card" style="padding:16px">
+          <input class="field-input" id="pix-key-input" placeholder="CPF, e-mail, telefone ou chave aleatória" oninput="saveMyPixKey(this.value)">
+        </div>
         <div style="height:8px"></div>
         <div class="section-title">Ajuda</div>
         <div class="config-card">
@@ -2019,7 +2024,7 @@ function billsCol() { return collection(db,'users',currentUser.uid,'bills'); }
 function investmentsCol() { return collection(db,'users',currentUser.uid,'investments'); }
 function loansCol() { return collection(db,'users',currentUser.uid,'loans'); }
 
-function defaultUserConfig() { return { cards:[], categories:['Alimentação','Transporte','Moradia','Saúde','Lazer','Educação','Vestuário','Supermercado','Restaurante','Combustível','Streaming','Outros'], persons:['Eu'], banks:['Sicoob','Santander','Nubank','Itaú','Bradesco','Inter','C6 Bank'] }; }
+function defaultUserConfig() { return { cards:[], categories:['Alimentação','Transporte','Moradia','Saúde','Lazer','Educação','Vestuário','Supermercado','Restaurante','Combustível','Streaming','Outros'], persons:['Eu'], banks:['Sicoob','Santander','Nubank','Itaú','Bradesco','Inter','C6 Bank'], pixKey:'' }; }
 
 async function loadUserData() {
   userConfig = defaultUserConfig(); transactions = []; bills = [];
@@ -4187,6 +4192,7 @@ function renderConfig(){
   safe(()=>renderChips('person-chips',userConfig.persons,'removePerson'),'renderChips pessoas');
   safe(()=>renderChips('bank-chips',userConfig.banks,'removeBank'),'renderChips bancos');
   safe(()=>renderDebitCatLimits(),'renderDebitCatLimits');
+  safe(()=>{const pixEl=document.getElementById('pix-key-input'); if(pixEl && document.activeElement!==pixEl) pixEl.value=userConfig.pixKey||'';},'preencherChavePix');
 }
 function renderDevPage(){
   if (!currentUser || currentUser.uid !== DEV_UID) return;
@@ -4311,6 +4317,12 @@ window.removeCategory=function(i){userConfig.categories.splice(i,1);saveConfig()
 window.addPerson=function(){const v=document.getElementById('person-input').value.trim();if(v&&!userConfig.persons.includes(v)){userConfig.persons.push(v);saveConfig();renderConfig();}document.getElementById('person-input').value='';};
 window.removePerson=function(i){userConfig.persons.splice(i,1);saveConfig();renderConfig();};
 window.addBank=function(){const v=document.getElementById('bank-input').value.trim();const was=isSetupIncomplete();if(v&&!userConfig.banks.includes(v)){userConfig.banks.push(v);saveConfig();renderConfig();}document.getElementById('bank-input').value='';updateSetupLock();if(was&&!isSetupIncomplete())showToast('🎉 Configuração concluída! App liberado.',true);};
+let pixKeySaveTimer=null;
+window.saveMyPixKey=function(value){
+  userConfig.pixKey=value;
+  clearTimeout(pixKeySaveTimer);
+  pixKeySaveTimer=setTimeout(()=>{ saveConfig(); }, 600); // debounce — não grava a cada letra digitada
+};
 window.removeBank=function(i){userConfig.banks.splice(i,1);saveConfig();renderConfig();updateSetupLock();};
 
 // ── LIMITES POR CATEGORIA NO CARTÃO (estado temporário enquanto o modal está aberto) ──
@@ -4471,7 +4483,8 @@ function buildPersonMessage(){
   let refM = personMonth - 1, refY = personYear;
   if(refM < 0){ refM = 11; refY--; }
   const periodoRef = `${MONTHS[refM]} ${refY}`;
-  return `💳 *Resumo FinTrack — ${name}*\n\nOlá, ${name}! Segue o resumo dos seus gastos em *${periodoRef}*:\n\n${lines.join('\n')}\n\n*Total: ${fmt(total)}*\n\n_Enviado pelo FinTrack_ 📊`;
+  const pixLine = userConfig.pixKey ? `\n\n💰 *Chave Pix:* ${userConfig.pixKey}` : '';
+  return `💳 *Resumo FinTrack — ${name}*\n\nOlá, ${name}! Segue o resumo dos seus gastos em *${periodoRef}*:\n\n${lines.join('\n')}\n\n*Total: ${fmt(total)}*${pixLine}\n\n_Enviado pelo FinTrack_ 📊`;
 }
 window.shareWhatsApp=function(){window.open(`https://wa.me/?text=${encodeURIComponent(buildPersonMessage())}`,'_blank');};
 window.copyToClipboard=function(){const msg=buildPersonMessage();if(navigator.clipboard){navigator.clipboard.writeText(msg).then(()=>showToast('✓ Texto copiado!',true));}else{const el=document.createElement('textarea');el.value=msg;document.body.appendChild(el);el.select();document.execCommand('copy');document.body.removeChild(el);showToast('✓ Texto copiado!',true);}};
