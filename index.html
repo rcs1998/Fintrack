@@ -899,6 +899,17 @@ select.field-input option{background:#03002A}
           <div class="config-chip-list" id="person-chips"></div>
           <div class="add-input-row"><input class="field-input" id="person-input" placeholder="Nome do titular..." onkeydown="if(event.key==='Enter')addPerson()"><button class="add-btn" onclick="addPerson()">+</button></div>
         </div></div>
+        <div class="section-title" style="margin-top:20px">Recebimentos fixos mensais</div>
+        <div class="config-card"><div class="config-add-form">
+          <div id="fixed-receipts-list"></div>
+          <div class="add-input-row" style="flex-wrap:wrap;gap:8px">
+            <select class="field-input" id="fixed-person" style="flex:1;min-width:120px"></select>
+            <input class="field-input" type="text" inputmode="decimal" id="fixed-value" placeholder="R$" style="width:110px" oninput="applyCurrencyMask(this)">
+            <input class="field-input" type="month" id="fixed-from" style="flex:1;min-width:140px">
+            <button class="add-btn" onclick="addFixedReceipt()">+</button>
+          </div>
+          <div style="font-size:11px;color:var(--text3);margin-top:6px">Valor que a pessoa te passa todo mês, somado ao que ela deve do cartão. Aparece no "A receber" até você marcar que recebeu.</div>
+        </div></div>
         <div class="section-title" style="margin-top:20px">Bancos / Débito / Pix</div>
         <div class="config-card"><div class="config-add-form">
           <div class="config-chip-list" id="bank-chips"></div>
@@ -4117,17 +4128,83 @@ function renderSaldo() {
   container.innerHTML = svg;
 }
 
+// ===== Recebimentos fixos mensais (ex.: valor que o pai passa todo mês) =====
+// userConfig.fixedReceipts = [{person, amount, from:'YYYY-MM'}]. O valor de um mês é o da entrada
+// com "from" mais recente que seja <= ao mês; uma entrada nova com outro "from" preserva o histórico.
+function fixedFor(person, ym){
+  let best=null;
+  (userConfig.fixedReceipts||[]).forEach(f=>{
+    if(f.person===person && f.from<=ym && (!best||f.from>=best.from)) best=f;
+  });
+  return best?best.amount:0;
+}
+function ymAdd(y,m0){ const d=new Date(y,m0,1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; }
+function ymRange(from,to){
+  const r=[]; let cur=from, guard=0;
+  while(cur<=to && guard++<240){ r.push(cur); const [cy,cm]=cur.split('-').map(Number); cur=ymAdd(cy,cm); }
+  return r;
+}
+// Meses cobertos pelo filtro de período do relatório (mesma lógica de getFilteredTxs)
+function getReportMonths(){
+  const now=new Date(), y=now.getFullYear(), m=now.getMonth();
+  if(reportFilter==='month') return [ymAdd(y,m)];
+  if(reportFilter==='1m') return [ymAdd(y,m+1)];
+  if(reportFilter==='3m') return [1,2,3].map(i=>ymAdd(y,m+i));
+  if(reportFilter==='6m') return [1,2,3,4,5,6].map(i=>ymAdd(y,m+i));
+  if(reportFilter==='year') return Array.from({length:12},(_,i)=>ymAdd(y,i));
+  if(reportFilter==='custom'&&customDateFrom&&customDateTo) return ymRange(customDateFrom.slice(0,7),customDateTo.slice(0,7));
+  const froms=(userConfig.fixedReceipts||[]).map(f=>f.from).sort();
+  return froms.length?ymRange(froms[0],ymAdd(y,m)):[];
+}
+function renderFixedReceipts(){
+  const list=document.getElementById('fixed-receipts-list'), sel=document.getElementById('fixed-person'), from=document.getElementById('fixed-from');
+  if(!list||!sel) return;
+  const owner=(userConfig.persons&&userConfig.persons[0])||'Eu';
+  sel.innerHTML=userConfig.persons.filter(p=>p!==owner).map(p=>`<option value="${esc(p)}">${esc(p)}</option>`).join('');
+  if(from&&!from.value) from.value=ymAdd(new Date().getFullYear(),new Date().getMonth());
+  const items=(userConfig.fixedReceipts||[]).map((f,i)=>({f,i})).sort((a,b)=>a.f.person.localeCompare(b.f.person)||a.f.from.localeCompare(b.f.from));
+  list.innerHTML=items.length?items.map(({f,i})=>`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;font-size:13px">
+      <span>${esc(f.person)} · ${fmt(f.amount)}/mês · desde ${f.from.slice(5,7)}/${f.from.slice(0,4)}</span>
+      <span style="color:var(--red);cursor:pointer;padding:4px 8px" onclick="removeFixedReceipt(${i})">✕</span>
+    </div>`).join(''):'<div style="font-size:12px;color:var(--text3);padding:4px 0 8px">Nenhum cadastrado.</div>';
+}
+window.addFixedReceipt=function(){
+  const person=document.getElementById('fixed-person').value;
+  const amount=parseBRLValue(document.getElementById('fixed-value').value);
+  const from=document.getElementById('fixed-from').value;
+  if(!person||!amount||amount<=0||!/^\d{4}-\d{2}$/.test(from)){ showToast('⚠️ Escolha a pessoa, o valor e o mês inicial',false); return; }
+  userConfig.fixedReceipts=(userConfig.fixedReceipts||[]).filter(f=>!(f.person===person&&f.from===from));
+  userConfig.fixedReceipts.push({person,amount,from});
+  saveConfig(); renderFixedReceipts();
+  document.getElementById('fixed-value').value='';
+  showToast('✓ Recebimento fixo salvo',true);
+};
+window.removeFixedReceipt=function(i){
+  if(!confirm('Remover este recebimento fixo?')) return;
+  (userConfig.fixedReceipts||[]).splice(i,1);
+  saveConfig(); renderFixedReceipts();
+};
+
 // Saldo a receber por pessoa, mês a mês, dentro do período filtrado do relatório.
 // Devido = gastos da pessoa no mês; recebido = entradas com paidFrom=pessoa e paidRef=mês.
 // Cada mês é abatido só pelo que foi pago para ele (pagamento a mais num mês não cobre outro).
 function computePersonBalances(txs){
   const owedBy={};
+  const owner=(userConfig.persons&&userConfig.persons[0])||'Eu'; // o primeiro titular é você: seus gastos não entram no "a receber"
   txs.forEach(t=>{
-    if(!t.person) return;
+    if(!t.person||t.person===owner) return;
     const ym=(t.competenceDate||t.date||'').slice(0,7); if(!ym) return;
     const o=owedBy[t.person]||(owedBy[t.person]={});
     o[ym]=(o[ym]||0)+(t.myAmount??t.amount);
   });
+  if(reportTypeFilter==='all'){
+    const months=getReportMonths();
+    const fixedPeople=[...new Set((userConfig.fixedReceipts||[]).map(f=>f.person))].filter(p=>p&&p!==owner);
+    fixedPeople.forEach(p=>months.forEach(ym=>{
+      const v=fixedFor(p,ym);
+      if(v>0){ const o=owedBy[p]||(owedBy[p]={}); o[ym]=(o[ym]||0)+v; }
+    }));
+  }
   const recBy={};
   transactions.forEach(t=>{
     if(t.type==='transfer_in'&&t.paidFrom&&t.paidRef){
@@ -4262,6 +4339,7 @@ function renderConfig(){
   safe(()=>renderCardsList(),'renderCardsList');
   safe(()=>renderChips('cat-chips',userConfig.categories,'removeCategory'),'renderChips categorias');
   safe(()=>renderChips('person-chips',userConfig.persons,'removePerson'),'renderChips pessoas');
+  safe(()=>renderFixedReceipts(),'recebimentos fixos');
   safe(()=>renderChips('bank-chips',userConfig.banks,'removeBank'),'renderChips bancos');
   safe(()=>renderDebitCatLimits(),'renderDebitCatLimits');
   safe(()=>{const pixEl=document.getElementById('pix-key-input'); if(pixEl && document.activeElement!==pixEl) pixEl.value=userConfig.pixKey||'';},'preencherChavePix');
@@ -4552,26 +4630,29 @@ function getPersonPayments(){
   return transactions.filter(t=>t.type==='transfer_in'&&t.paidFrom===personName&&t.paidRef===ym)
     .sort((a,b)=>(a.date||'').localeCompare(b.date||''));
 }
-function renderPersonReceived(total){
+function renderPersonReceived(cardTotal){
   const el=document.getElementById('person-modal-received'); if(!el) return;
+  const fixed=fixedFor(personName,personRefYM());
+  const due=Math.round((cardTotal+fixed)*100)/100;
   const pays=getPersonPayments();
-  if(!pays.length){ el.innerHTML=''; return; }
+  if(!pays.length&&!fixed){ el.innerHTML=''; return; }
   const received=pays.reduce((s,t)=>s+(t.myAmount??t.amount),0);
-  const diff=Math.round((total-received)*100)/100;
+  const diff=Math.round((due-received)*100)/100;
   let status;
   if(diff>0) status=`<span style="color:var(--red)">Falta ${fmt(diff)}</span>`;
   else if(diff<0) status=`<span style="color:var(--green)">Quitado (+${fmt(-diff)} a mais)</span>`;
   else status=`<span style="color:var(--green)">✓ Quitado</span>`;
+  const fixedLine=fixed>0?`<div style="font-size:12px;color:var(--text3);margin-bottom:4px">Cartão ${fmt(cardTotal)} + fixo mensal ${fmt(fixed)} = ${fmt(due)}</div>`:'';
   const rows=pays.map(t=>`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text3);padding:3px 0">
       <span>${fmtDate(t.date)} · ${fmt(t.myAmount??t.amount)}${t.bank?' · '+esc(t.bank):''}</span>
       <span style="color:var(--accent);cursor:pointer" onclick="undoPersonPayment('${t.id}')">desfazer</span>
     </div>`).join('');
-  el.innerHTML=`<div style="font-size:13px;font-weight:600;color:var(--text2);margin-bottom:4px">Recebido ${fmt(received)} · ${status}</div>${rows}`;
+  el.innerHTML=`${fixedLine}<div style="font-size:13px;font-weight:600;color:var(--text2);margin-bottom:4px">Recebido ${fmt(received)} · ${status}</div>${rows}`;
 }
 window.openPersonPaymentModal=function(){
   const pays=getPersonPayments();
   const received=pays.reduce((s,t)=>s+(t.myAmount??t.amount),0);
-  const remaining=Math.max(Math.round((personModalData.total-received)*100)/100,0);
+  const remaining=Math.max(Math.round((personModalData.total+fixedFor(personName,personRefYM())-received)*100)/100,0);
   document.getElementById('person-pay-title').textContent=`Pagamento de ${personName}`;
   document.getElementById('person-pay-value-label').textContent=`Valor recebido (falta ${fmt(remaining)})`;
   setMaskedValue(document.getElementById('person-pay-value'), remaining);
@@ -4619,7 +4700,12 @@ function buildPersonMessage(){
   if(refM < 0){ refM = 11; refY--; }
   const periodoRef = `${MONTHS[refM]} ${refY}`;
   const pixLine = userConfig.pixKey ? `\n\n💰 *Chave Pix:* ${userConfig.pixKey}` : '';
-  return `💳 *Resumo FinTrack — ${name}*\n\nOlá, ${name}! Segue o resumo dos seus gastos em *${periodoRef}*:\n\n${lines.join('\n')}\n\n*Total: ${fmt(total)}*${pixLine}\n\n_Enviado pelo FinTrack_ 📊`;
+  const fixed = fixedFor(name, personRefYM());
+  const listBlock = lines.length ? `${lines.join('\n')}\n\n` : '';
+  const totalBlock = fixed > 0
+    ? `${lines.length?`Cartão: ${fmt(total)}\n`:''}Valor fixo mensal: ${fmt(fixed)}\n*Total: ${fmt(total+fixed)}*`
+    : `*Total: ${fmt(total)}*`;
+  return `💳 *Resumo FinTrack — ${name}*\n\nOlá, ${name}! Segue o resumo dos seus gastos em *${periodoRef}*:\n\n${listBlock}${totalBlock}${pixLine}\n\n_Enviado pelo FinTrack_ 📊`;
 }
 window.shareWhatsApp=function(){window.open(`https://wa.me/?text=${encodeURIComponent(buildPersonMessage())}`,'_blank');};
 window.copyToClipboard=function(){const msg=buildPersonMessage();if(navigator.clipboard){navigator.clipboard.writeText(msg).then(()=>showToast('✓ Texto copiado!',true));}else{const el=document.createElement('textarea');el.value=msg;document.body.appendChild(el);el.select();document.execCommand('copy');document.body.removeChild(el);showToast('✓ Texto copiado!',true);}};
